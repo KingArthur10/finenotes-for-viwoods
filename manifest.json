@@ -1,0 +1,10 @@
+{
+  "id": "finenotes-for-viwoods",
+  "name": "FineNotes for Viwoods",
+  "version": "0.1.0",
+  "minAppVersion": "1.13.0",
+  "description": "Instant ink for FineNotes on Viwoods tablets: the pen's stroke shows on the e-ink screen at once, through the FineNotes Viwoods Companion app.",
+  "author": "KingArthur10",
+  "authorUrl": "https://github.com/KingArthur10",
+  "isDesktopOnly": false
+}
