@@ -8,9 +8,9 @@
  * - while the notebook in front has the pen in hand, it keeps the
  *   companion told where the pages are on screen, less whatever is
  *   layered over them, in the pen's colour and width;
- * - once a pen stroke ends and FineNotes has painted it, it has the
- *   stroke's preview cleared. A stroke FineNotes did not keep as ink (a
- *   tap on a control, a scribble that erased) is cleared just the same.
+ * - once a pen stroke ends and FineNotes tells it has painted it, it has
+ *   the stroke's preview cleared (`clears.ts`). A stroke FineNotes did
+ *   not keep as ink (a tap, a stroke off the page) is cleared just the same.
  *
  * Without the companion, it costs one refused connection to 127.0.0.1 per
  * look. Nothing about the notes is ever sent: only rectangles and a pen.
@@ -23,8 +23,10 @@ import {
   type PreviewState,
   previewRegions,
   previewWidth,
+  sameBox,
   strokeClearRect,
 } from "./fast-ink";
+import { StrokeClears } from "./clears";
 import { STATE_REFRESH_MS, ViwoodsLink, type ViwoodsTransport } from "./viwoods-link";
 
 /** Where the companion listens: the loopback address only. */
@@ -33,31 +35,20 @@ const COMPANION_URL = "http://127.0.0.1:47811";
 /** How long a request may take before the companion counts as gone, ms. */
 const REQUEST_TIMEOUT_MS = 2000;
 
-/**
- * How long after FineNotes paints a stroke its preview is cleared, ms, on
- * top of two frames: the panel shows FineNotes' ink first, so the two
- * never leave a gap between them.
- */
-const CLEAR_AFTER_PAINT_MS = 30;
-
 /** The pen and the pages, for preview ink, as the notebook in front has them. */
 export interface PreviewInk {
   /** `#rrggbb`. */
   color: string;
-  /** The pen's width, page px. */
-  size: number;
-  /** CSS px per page px. */
-  scale: number;
-  /** The pages, client px, given the pane's place: a board's whole pane. */
+  /** The pen's width on screen, CSS px. */
+  width: number;
+  /** The pages, client px: a board's whole pane. */
   pages: Box[];
 }
 
 /** The notebook in front, as preview ink sees it. */
 export interface PreviewSource {
-  /** The drawing surface: what the pages are drawn in. */
-  readonly previewPane: HTMLElement | null;
-  /** The pen and the pages, with the pane at `pane`; null while the pen draws nothing here. */
-  previewInk(pane: Box): PreviewInk | null;
+  /** The drawing area (client px) and the pen; null while the pen draws nothing here. */
+  preview(): { pane: Box; ink: PreviewInk } | null;
 }
 
 export interface ViwoodsCompanionHost {
@@ -78,6 +69,14 @@ export class ViwoodsCompanion {
   private stroke: Box | null = null;
   /** The width the preview is drawn at, screen px, for clearing it. */
   private width = 1;
+  /** Ended strokes whose preview waits for FineNotes' ink. */
+  private readonly clears = new StrokeClears(
+    {
+      set: (run, ms) => window.setTimeout(run, ms),
+      clear: (id) => window.clearTimeout(id),
+    },
+    (rect) => this.link.clear(rect),
+  );
 
   constructor(private readonly host: ViwoodsCompanionHost) {}
 
@@ -132,7 +131,14 @@ export class ViwoodsCompanion {
     window.clearInterval(this.timer);
     window.cancelAnimationFrame(this.frame);
     this.frame = 0;
+    this.stroke = null;
+    this.clears.drop();
     this.link.off();
+  }
+
+  /** FineNotes painted a stroke (its `stroke-saved`): the oldest ended stroke's preview can go. */
+  strokePainted(): void {
+    this.clears.painted();
   }
 
   /** Look again whether the companion is there (the setting was turned on, FineNotes arrived). */
@@ -160,17 +166,18 @@ export class ViwoodsCompanion {
 
   /** What the companion should draw now. Read in a frame, when the layout is fresh anyway. */
   private state(): PreviewState {
-    if (!this.host.enabled() || this.doc?.visibilityState !== "visible") return PREVIEW_OFF;
-    const source = this.host.source();
-    const paneEl = source?.previewPane;
-    if (!source || !paneEl || !paneEl.isConnected) return PREVIEW_OFF;
-    const pane = boxOf(paneEl.getBoundingClientRect());
-    const ink = source.previewInk(pane);
-    if (!ink) return PREVIEW_OFF;
+    const doc = this.doc;
+    if (!this.host.enabled() || doc?.visibilityState !== "visible") return PREVIEW_OFF;
+    const preview = this.host.source()?.preview();
+    if (!preview) return PREVIEW_OFF;
+    const { pane, ink } = preview;
+    // FineNotes gives the pane as a rectangle; what lies over it is read from its element.
+    const paneEl = paneElementAt(doc, pane);
+    if (!paneEl) return PREVIEW_OFF;
     const dpr = window.devicePixelRatio || 1;
     const regions = previewRegions(ink.pages, pane, layersOver(paneEl, pane), dpr);
     if (regions.length === 0) return PREVIEW_OFF;
-    this.width = previewWidth(ink.size, ink.scale, dpr);
+    this.width = previewWidth(ink.width, dpr);
     return { regions, color: ink.color, width: this.width };
   }
 
@@ -208,13 +215,7 @@ export class ViwoodsCompanion {
     const s = this.stroke;
     this.stroke = null;
     if (!s) return;
-    const rect = strokeClearRect(s, this.width, window.devicePixelRatio || 1);
-    // FineNotes paints the stroke as the pen lifts; the frame after next has it on screen.
-    window.requestAnimationFrame(() =>
-      window.requestAnimationFrame(() =>
-        window.setTimeout(() => this.link.clear(rect), CLEAR_AFTER_PAINT_MS),
-      ),
-    );
+    this.clears.ended(strokeClearRect(s, this.width, window.devicePixelRatio || 1));
   };
 }
 
@@ -258,16 +259,46 @@ function boxOf(r: DOMRect): Box {
 }
 
 /**
+ * The element FineNotes draws the pages in, found from its rectangle
+ * `pane`: among the elements at the pane's middle (topmost first, so
+ * through a menu over it) and their ancestors, those that fill exactly
+ * `pane`. Of those, the one holding a canvas as big as the pane (FineNotes'
+ * surface, whose own layers, its canvases and scroller, are no cover);
+ * else the outermost. Not a wrapper round the surface that happens to be
+ * as big: a page sidebar laid over the page in a narrow pane is in it.
+ * Null when none is found: no preview is drawn then.
+ */
+function paneElementAt(doc: Document, pane: Box): Element | null {
+  const x = (pane.left + pane.right) / 2;
+  const y = (pane.top + pane.bottom) / 2;
+  const fills = (el: Element): boolean => sameBox(boxOf(el.getBoundingClientRect()), pane);
+  for (const hit of doc.elementsFromPoint(x, y)) {
+    let outermost: Element | null = null;
+    for (let el: Element | null = hit; el; el = el.parentElement) {
+      if (!fills(el)) {
+        if (outermost) break;
+        continue;
+      }
+      outermost = el;
+      const canvas = Array.from(el.children).some((c) => c.tagName === "CANVAS" && fills(c));
+      if (canvas) return el;
+    }
+    if (outermost) return outermost;
+  }
+  return null;
+}
+
+/**
  * What is layered over the pane, client px: anything a pen pressed there
  * would land on instead of the page. The pane's siblings at every level up
  * to the body (a floating toolbar, a sidebar, Obsidian's drawers, a menu
  * or a popover on the body) that show, take the pen, overlap the pane and
  * are on top of it where they overlap.
  */
-function layersOver(pane: HTMLElement, paneBox: Box): Box[] {
+function layersOver(pane: Element, paneBox: Box): Box[] {
   const doc = pane.ownerDocument;
   const out: Box[] = [];
-  for (let child: HTMLElement = pane; child.parentElement; child = child.parentElement) {
+  for (let child: Element = pane; child.parentElement; child = child.parentElement) {
     for (const sibling of Array.from(child.parentElement.children)) {
       // Any element, HTML or SVG: each has a box and a style.
       if (sibling === child) continue;

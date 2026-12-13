@@ -6,6 +6,7 @@ import {
   intersectBox,
   previewRegions,
   previewWidth,
+  sameBox,
   samePreviewState,
   strokeClearRect,
   subtractBox,
@@ -95,13 +96,13 @@ describe("previewRegions", () => {
 
 describe("previewWidth", () => {
   it("is the pen's width on screen", () => {
-    expect(previewWidth(3, 0.7, 2)).toBe(4.2);
+    expect(previewWidth(2.1, 2)).toBe(4.2);
   });
 
   it("is at least a pixel and at most a marker's", () => {
-    expect(previewWidth(0.1, 0.5, 2)).toBe(1);
-    expect(previewWidth(100, 4, 2)).toBe(MAX_PREVIEW_WIDTH);
-    expect(previewWidth(3, Number.POSITIVE_INFINITY, 2)).toBe(1);
+    expect(previewWidth(0.05, 2)).toBe(1);
+    expect(previewWidth(400, 2)).toBe(MAX_PREVIEW_WIDTH);
+    expect(previewWidth(Number.POSITIVE_INFINITY, 2)).toBe(1);
   });
 });
 
@@ -124,5 +125,18 @@ describe("samePreviewState", () => {
   it("counts any two offs the same, whatever the pen", () => {
     expect(samePreviewState(PREVIEW_OFF, { regions: [], color: "#ffffff", width: 9 })).toBe(true);
     expect(samePreviewState(PREVIEW_OFF, on)).toBe(false);
+  });
+});
+
+describe("sameBox", () => {
+  const box = { left: 10, top: 20, right: 110, bottom: 220 };
+
+  it("matches a box within a pixel at each edge", () => {
+    expect(sameBox(box, { left: 10.5, top: 19.2, right: 111, bottom: 220 })).toBe(true);
+  });
+
+  it("tells a box that differs at any edge", () => {
+    expect(sameBox(box, { ...box, left: 12 })).toBe(false);
+    expect(sameBox(box, { ...box, bottom: 260 })).toBe(false);
   });
 });

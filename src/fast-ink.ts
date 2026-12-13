@@ -51,6 +51,16 @@ export function intersectBox(a: Box, b: Box): Box | null {
   return right > left && bottom > top ? { left, top, right, bottom } : null;
 }
 
+/** Whether `a` and `b` are the same box, each edge within `slack` px (rounding). */
+export function sameBox(a: Box, b: Box, slack = 1): boolean {
+  return (
+    Math.abs(a.left - b.left) <= slack &&
+    Math.abs(a.top - b.top) <= slack &&
+    Math.abs(a.right - b.right) <= slack &&
+    Math.abs(a.bottom - b.bottom) <= slack
+  );
+}
+
 /** What is left of `box` with `hole` cut out of it: up to four boxes, none overlapping. */
 export function subtractBox(box: Box, hole: Box): Box[] {
   const cut = intersectBox(box, hole);
@@ -99,12 +109,13 @@ export function previewRegions(
 }
 
 /**
- * The preview line's width, screen px, for a pen `size` page px wide at
- * `scale` CSS px per page px: as wide as FineNotes will draw it, within
- * one px and {@link MAX_PREVIEW_WIDTH}.
+ * The preview line's width, screen px, for a pen `cssWidth` CSS px wide on
+ * screen (as FineNotes gives it, the zoom applied), at `dpr` screen px per
+ * CSS px: as wide as FineNotes will draw it, within one px and
+ * {@link MAX_PREVIEW_WIDTH}.
  */
-export function previewWidth(size: number, scale: number, dpr: number): number {
-  const width = size * scale * dpr;
+export function previewWidth(cssWidth: number, dpr: number): number {
+  const width = cssWidth * dpr;
   if (!Number.isFinite(width)) return 1;
   return Math.min(MAX_PREVIEW_WIDTH, Math.max(1, Math.round(width * 10) / 10));
 }
